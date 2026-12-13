@@ -2,7 +2,7 @@
 
 **Project:** 1 kW VHF/UHF power amplifier  
 **Status:** Preliminary concept / decision pending  
-**Date:** 2026-11-30
+**Date:** 2026-11-30 (updated 2026-12-13)
 
 ## 1. Context and requirements
 
@@ -103,9 +103,60 @@ Software starting points: [Waveshare P4 board support components](https://github
 
 For the final mechanical integration, confirm the screen's complete outer dimensions and rear PCB depth. The project front panel is 400 × 175 mm, with about 50 mm reserved for air intake and a preliminary front digital assembly depth of 30 mm (concept pp. 3–5). Prefer a module without a desktop enclosure if mounting directly to the amplifier.
 
-## 6. Preliminary direction and next steps
+## 6. Inter-module communication
 
-Both platforms remain viable. ESP32-P4 has the stronger HMI/memory architecture; STM32H747 has the stronger GPIO/tooling/maturity case. Classical CAN is not expected to be a bottleneck for the supervisory controller, but communication architecture is still an open team decision.
+The PA, RXTX, PSU and optional converter have their own controllers. The bus is intended for commands, telemetry and diagnostics; critical shutdown remains independent of the protocol via dedicated fault/health lines and hardware interlocks.
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| Single-master I²C (Digi master, modules slaves) | Simple wiring (SDA, SCL, ground); no external transceivers; straightforward addressed register interface | Digi must continuously poll modules for measurements and status; slaves cannot initiate transactions (a separate interrupt line can request polling); no native payload CRC or automatic error recovery; one stuck device can block the bus |
+| Multi-master I²C | Modules can initiate transactions; built-in arbitration and clock synchronization; no transceivers | Unnecessary complexity in arbitration-loss handling, retries, master/slave role transitions and bus recovery; driver support must be verified; no explicit message-priority field; retains single-ended signalling limitations |
+| Classical CAN | Any node can publish messages asynchronously; differential signalling and better noise immunity; priority-based nondestructive arbitration, CRC, automatic retransmission and protocol fault confinement; supported by both main MCU candidates | External transceiver per module, two bus-end terminations, suitable wiring/topology and a common application protocol required; 8-byte payload limit; a physical bus fault can still affect all modules |
+
+I²C is feasible over the short internal distances, but its open-drain, single-ended signals are less attractive in a 1 kW RF environment. Cable capacitance, pull-ups, ground offsets and powered-off/hot-swappable modules must be considered. CAN also needs EMC and hot-swap validation, but is designed for inter-device communication.
+
+**Preferred option: Classical CAN.** The MCU's native CAN/FDCAN peripheral handles bit timing, arbitration, CRC, filtering and protocol error handling, so implementation is not particularly difficult. A shared, lightweight application library can define message IDs, payloads, heartbeats, timeouts and command responses. CAN FD is optional; its extra throughput is not currently needed.
+
+Proposed starting configuration: 500 kbit/s, 11-bit identifiers, twisted CAN_H/CAN_L pair with a reference ground (or appropriate isolation), linear bus with short stubs, and 120 Ω termination at each physical end. Use I²C/SPI for local peripherals. Critical faults must not depend on bus messages or on the Digi firmware.
+
+### Submodule MCU candidates
+
+Not every STM32 includes native CAN. Select the exact part and package accordingly; an integrated controller still requires an external CAN transceiver. FDCAN supports Classical CAN mode, so these devices can communicate with either main MCU candidate.
+
+| MCU example | CPU | Flash / SRAM | Native CAN | Suggested use |
+| --- | --- | --- | --- | --- |
+| [STM32G0B1CB](https://www.st.com/en/microcontrollers-microprocessors/stm32g0b1cb.html) | Cortex-M0+, 64 MHz | 128 / 144 KB | 2 × FDCAN | Preferred general-purpose submodule MCU: RXTX, PSU, converter, monitoring and control |
+| [STM32G0C1CC](https://www.st.com/en/microcontrollers-microprocessors/stm32g0c1cc.html) | Cortex-M0+, 64 MHz | 256 / 144 KB | 2 × FDCAN | Alternative with more flash and hardware cryptography |
+| [STM32G431CB](https://www.st.com/en/microcontrollers-microprocessors/stm32g431cb.html) | Cortex-M4F, 170 MHz | 128 / 32 KB | 1 × FDCAN | PA or PSU if faster ADCs, comparators, op-amps or more demanding local control are needed |
+
+Prefer a common MCU where practical to reuse firmware, drivers and development tools. Verify CAN TX/RX pin availability, ADCs, timers, memory and protection requirements for each board before selecting the final package.
+
+References: [NXP I²C specification UM10204](https://www.nxp.com/docs/en/user-guide/UM10204.pdf), [ST AN5348 — FDCAN](https://www.st.com/resource/en/application_note/dm00625700.pdf), [CAN in Automation — Classical CAN](https://www.can-cia.org/can-knowledge/can-cc).
+
+## 7. Centralized programming and debugging
+
+A single rear-panel service connector would allow programming and debugging individual STM32 modules without opening the amplifier. Smaller STM32 MCUs (e.g. STM32G0B1) support SWD but may not expose full JTAG. SWD is sufficient for firmware programming, breakpoints and memory/register inspection.
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| JTAG daisy chain | Single probe; individually selectable TAPs; identical MCUs possible; other TAPs can be placed in BYPASS | TCK/TMS shared, TDI/TDO connected in series; requires full JTAG on every target and compatible debugger; missing, unpowered or faulty devices/debug connections can interrupt the whole chain; optional modules may need hardware bypass |
+| SWD multidrop | Genuine parallel SWDIO/SWCLK wiring; no external selector; one probe | All targets must support SWD v2 and have distinct TARGETSEL values; identical STM32s cannot be independently selected under ST's documented instance-ID limitation (even different models may share IDs); tool and voltage constraints; one target per debug session |
+| Multiplexed SWD | Standard point-to-point SWD from one ST-LINK; supports identical MCUs and SWD-only parts; isolates unselected targets; missing or unpowered modules need not block debugging of other boards | Additional switching ICs, wiring and selection circuitry; signal integrity, target voltage reference and powered-off isolation must be validated; one target at a time |
+
+**Preferred option: multiplexed SWD.** A JTAG chain depends on every link remaining functional, which is inconvenient for independently powered/removable modules. SWD multidrop is unsuitable because we expect to reuse the same STM32 across several submodules. Multiplexed SWD adds hardware complexity but is likely the more robust and serviceable solution.
+
+Implementation proposal:
+
+- Route SWDIO (bidirectional), SWCLK and NRST from the rear service port through a hardware selector to each module; provide GND and the selected target's voltage reference (VTref), without tying independent power rails together.
+- Use suitable analog switches/multiplexers with adequate bandwidth, break-before-make switching and powered-off isolation. Select the target using a physical rotary/DIP switch independent of Digi firmware; power the selector from a suitable standby/service supply.
+- Retain individual SWD test pads on every PCB for assembly, standalone debugging and recovery. Start with a low SWD clock (100–500 kHz) and validate the harness before increasing it.
+- Inhibit RF transmission during service/debugging; independent hardware protection must remain operational when an MCU is halted. If Digi uses ESP32-P4, provide its separate JTAG/USB-JTAG interface.
+
+Reference: [ST AN6382 — SWD multidrop](https://www.st.com/resource/en/application_note/an6382-introduction-to-swd-multidrop-for-stm32-with-stlink-stmicroelectronics.pdf) (particularly the TARGETSEL limitation on p. 5), [SEGGER J-Link documentation](https://kb.segger.com/UM08001), [OpenOCD documentation](https://openocd.org/doc/html/).
+
+## 8. Preliminary direction and next steps
+
+Both platforms remain viable. ESP32-P4 has the stronger HMI/memory architecture; STM32H747 has the stronger GPIO/tooling/maturity case. Classical CAN is the preferred inter-module bus, and multiplexed SWD is the preferred STM32 service interface; both remain open team decisions.
 
 Recommended first prototype: **Waveshare ESP32-P4-Module-DEV-KIT (30560) + 7-DSI-TOUCH-C (1024 × 600)**, or the official Espressif P4X kit as a bundled alternative. The STM32H747I-DISCO is the appropriate comparison prototype; NUCLEO-H755ZI-Q is useful if the initial focus is control and communication only.
 
@@ -113,7 +164,8 @@ Recommended first prototype: **Waveshare ESP32-P4-Module-DEV-KIT (30560) + 7-DSI
 - [ ] Perform exact package pin-multiplexing checks (including FMC/DSI on STM32 and dedicated/shared pins on P4).
 - [ ] Bring up LVGL, touch and Ethernet concurrently; test worst-case UI responsiveness and memory bandwidth with simulated telemetry.
 - [ ] Test standalone operation when Ethernet disconnects and verify that critical hardware shutdown works with a hung MCU.
-- [ ] Agree on the module bus and fault/enable electrical interfaces with the subsystem teams.
+- [ ] Agree on the module bus, CAN-capable subsystem MCUs and fault/enable electrical interfaces with the subsystem teams.
+- [ ] Prototype the CAN link and multiplexed SWD service interface, including missing/unpowered modules and fault recovery.
 - [ ] Review silicon errata, lifecycle, procurement, PCB assembly and EMC before schematic freeze. Disable unused Wi-Fi/Bluetooth coprocessors during RF tests.
 
-**Decision status:** No final MCU, panel, bus or PCB layout has been selected. Hardware compatibility, actual stock, simultaneous pin assignments and EMC have not been bench-validated. The document records project preferences and preliminary engineering proposals rather than measured performance.
+**Decision status:** No final MCU, panel, bus, debugging architecture or PCB layout has been selected. Hardware compatibility, actual stock, simultaneous pin assignments and EMC have not been bench-validated. The document records project preferences and preliminary engineering proposals rather than measured performance.
