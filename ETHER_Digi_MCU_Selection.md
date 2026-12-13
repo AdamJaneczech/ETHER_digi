@@ -153,19 +153,3 @@ Implementation proposal:
 - Inhibit RF transmission during service/debugging; independent hardware protection must remain operational when an MCU is halted. If Digi uses ESP32-P4, provide its separate JTAG/USB-JTAG interface.
 
 Reference: [ST AN6382 — SWD multidrop](https://www.st.com/resource/en/application_note/an6382-introduction-to-swd-multidrop-for-stm32-with-stlink-stmicroelectronics.pdf) (particularly the TARGETSEL limitation on p. 5), [SEGGER J-Link documentation](https://kb.segger.com/UM08001), [OpenOCD documentation](https://openocd.org/doc/html/).
-
-## 8. Preliminary direction and next steps
-
-Both platforms remain viable. ESP32-P4 has the stronger HMI/memory architecture; STM32H747 has the stronger GPIO/tooling/maturity case. Classical CAN is the preferred inter-module bus, and multiplexed SWD is the preferred STM32 service interface; both remain open team decisions.
-
-Recommended first prototype: **Waveshare ESP32-P4-Module-DEV-KIT (30560) + 7-DSI-TOUCH-C (1024 × 600)**, or the official Espressif P4X kit as a bundled alternative. The STM32H747I-DISCO is the appropriate comparison prototype; NUCLEO-H755ZI-Q is useful if the initial focus is control and communication only.
-
-- [ ] Define all subsystem signals and produce a native GPIO budget, including interrupt-capable inputs, Ethernet, fans and reserve pins.
-- [ ] Perform exact package pin-multiplexing checks (including FMC/DSI on STM32 and dedicated/shared pins on P4).
-- [ ] Bring up LVGL, touch and Ethernet concurrently; test worst-case UI responsiveness and memory bandwidth with simulated telemetry.
-- [ ] Test standalone operation when Ethernet disconnects and verify that critical hardware shutdown works with a hung MCU.
-- [ ] Agree on the module bus, CAN-capable subsystem MCUs and fault/enable electrical interfaces with the subsystem teams.
-- [ ] Prototype the CAN link and multiplexed SWD service interface, including missing/unpowered modules and fault recovery.
-- [ ] Review silicon errata, lifecycle, procurement, PCB assembly and EMC before schematic freeze. Disable unused Wi-Fi/Bluetooth coprocessors during RF tests.
-
-**Decision status:** No final MCU, panel, bus, debugging architecture or PCB layout has been selected. Hardware compatibility, actual stock, simultaneous pin assignments and EMC have not been bench-validated. The document records project preferences and preliminary engineering proposals rather than measured performance.
